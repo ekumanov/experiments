@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         eFaktura.bg Mobile
 // @description  Makes efaktura.bg usable on mobile devices
-// @version      3.6
+// @version      3.7
 // @match        *://efaktura.bg/*
 // @match        *://www.efaktura.bg/*
 // @run-at       document-end
@@ -250,32 +250,32 @@
                  'След приемане фактурата ще се отвори автоматично.';
     if (!win.confirm(prompt)) return;
 
-    // Safety: uncheck every other invoice checkbox in the same form so we
-    // don't accidentally accept anything else.
+    // The site tracks selection via the checkboxes' own onclick handlers
+    // (not via .checked alone), so we must dispatch real native clicks
+    // instead of just setting .checked. Otherwise the ACCEPT handler reports
+    // "Моля, маркирайте фактури".
     var form = checkbox.form || doc.querySelector('form');
     var scope = form ? form : doc;
+
+    // Safety: uncheck every other invoice checkbox in the same form so we
+    // don't accidentally accept anything else. Click them to fire their
+    // onclick handlers and keep the site's selection state in sync.
     var cbs = scope.querySelectorAll('input[type="checkbox"]');
     for (var i = 0; i < cbs.length; i++) {
       var other = cbs[i];
       if (other === checkbox) continue;
       if (other.checked) {
-        other.checked = false;
-        try {
-          var uev = doc.createEvent('HTMLEvents');
-          uev.initEvent('change', true, true);
-          other.dispatchEvent(uev);
-        } catch(e) {}
+        try { other.click(); } catch(e) { other.checked = false; }
       }
     }
 
-    if (!checkbox.checked) {
-      checkbox.checked = true;
-      try {
-        var ev = doc.createEvent('HTMLEvents');
-        ev.initEvent('change', true, true);
-        checkbox.dispatchEvent(ev);
-      } catch(e) {}
+    // Force a clean check->uncheck->check cycle so that whichever event the
+    // site listens to (click / change / both) fires with the box ending up
+    // checked.
+    if (checkbox.checked) {
+      try { checkbox.click(); } catch(e) {}
     }
+    try { checkbox.click(); } catch(e) { checkbox.checked = true; }
 
     // Stash id so we can auto-open after the post-submit reload. Prefer the
     // checkbox value (the desktop form sends this as the invoice DB id).
