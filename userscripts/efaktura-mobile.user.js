@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         eFaktura.bg Mobile
 // @description  Makes efaktura.bg usable on mobile devices
-// @version      4.0
+// @version      4.2
 // @match        *://efaktura.bg/*
 // @match        *://www.efaktura.bg/*
 // @run-at       document-end
@@ -103,8 +103,8 @@
     if (!doc || !doc.body) return false;
     if (!doc.getElementById('efm-style')) return true;
     if (isDetail) return !doc.getElementById('efm-detail-styled');
-    var grid = doc.querySelector('table.dgMain');
-    return !!grid && !grid.hasAttribute('data-efm-tried') && !doc.getElementById('efm-cards');
+    var grid = findGrid(doc);
+    return !!grid && !grid.outer.hasAttribute('data-efm-tried') && !doc.getElementById('efm-cards');
   }
 
   // Re-run `cb` when the site rewrites the page under us. Debounced, and cb is
@@ -470,6 +470,28 @@
     win.setTimeout(function() { win.confirm = origConfirm; }, 3000);
   }
 
+  // ===== LOCATING THE DATAGRID =====
+  // Anchor on the data rows and walk up, rather than looking for a wrapper by
+  // class. table.dgMain is only the *paging* wrapper — its first row is the
+  // pager — so a result set that fits on one page has no table.dgMain at all,
+  // and keying off it left the raw desktop grid on screen.
+  function findGrid(doc) {
+    var row = doc.querySelector('tr.dgItem, tr.differ');
+    if (!row) return null;
+    var rowsTable = row.parentElement;
+    while (rowsTable && rowsTable.tagName !== 'TABLE') rowsTable = rowsTable.parentElement;
+    if (!rowsTable) return null;
+
+    // Outermost enclosing datagrid table, so hiding it takes the pager with it.
+    var outer = rowsTable, n = rowsTable.parentElement;
+    while (n) {
+      if (n.tagName === 'TABLE' &&
+          (n.id === 'inv_list' || /(^|\s)(dg|dgMain)(\s|$)/.test(n.className || ''))) outer = n;
+      n = n.parentElement;
+    }
+    return { rows: rowsTable, outer: outer };
+  }
+
   // ===== COLUMN MAPPING =====
   function findHeaderRow(table) {
     var byClass = table.querySelector('tr.dgHeader');
@@ -522,12 +544,13 @@
   function transformInvoiceList(doc) {
     if (doc.getElementById('efm-cards')) return;
 
-    var outerTable = doc.querySelector('table.dgMain');
-    if (!outerTable) return;
+    var grid = findGrid(doc);
+    if (!grid) return;
+    var outerTable = grid.outer;
+    var table = grid.rows;
     // Bound the retries to one attempt per grid element: a grid the site later
     // replaces is a fresh element and gets its own attempt.
     outerTable.setAttribute('data-efm-tried', '1');
-    var table = outerTable.querySelector('table.dg') || outerTable;
 
     // Hide: "За да преглеждате..." text
     doc.querySelectorAll('p.FormDesc').forEach(function(p) {
@@ -762,12 +785,9 @@
       container.appendChild(pagingDiv2);
     }
 
-    // Hide the entire wrapper table.dg that contains dgMain, and insert cards
-    // directly into mainDiv or body so they get full width
-    var wrapperTable = outerTable.closest('table.dg') || outerTable;
-    wrapperTable.style.display = 'none';
-    // Also hide outerTable itself if it's separate
-    if (wrapperTable !== outerTable) outerTable.style.display = 'none';
+    // Hide the whole datagrid (pager included) and insert cards directly into
+    // mainDiv or body so they get full width
+    outerTable.style.display = 'none';
 
     // Insert at mainDiv level if possible, otherwise after wrapper
     var mainDiv = doc.getElementById('mainDiv');
