@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         eFaktura.bg Mobile
 // @description  Makes efaktura.bg usable on mobile devices
-// @version      3.7
+// @version      4.0
 // @match        *://efaktura.bg/*
 // @match        *://www.efaktura.bg/*
 // @run-at       document-end
@@ -24,26 +24,54 @@
   var RADIUS = '12px';
   var SHADOW = '0 1px 4px rgba(0,0,0,0.07)';
 
+  var LIST_URL = '/main.php?page=invPrevRecipient';
   var PENDING_KEY = 'efm-pending-open';
   var PENDING_TTL_MS = 60 * 1000; // sessionStorage entry valid for 60s after acceptance click
+
+  // Budget for the "welcome page -> invoice list" auto-redirect. efaktura.bg is
+  // slow, so a redirect is often still in flight when the next poll tick runs;
+  // without this the tick re-assigns location, aborts the pending navigation,
+  // and the frame never finishes loading.
+  var REDIR_KEY = 'efm-redirects';
+  var REDIR_MAX = 3;
+  var REDIR_WINDOW_MS = 30 * 1000;
+  var REDIR_COOLDOWN_MS = 5 * 1000;
+  // If the mobile layout never took, put the frameset back rather than leave
+  // the user staring at a blank, apparently-loading screen.
+  var WATCHDOG_MS = 15 * 1000;
+
+  // Invoice-list column positions. Read from the header row when possible;
+  // these are only the fallback. Relying on them alone meant a single added or
+  // removed column would drop every row and leave a blank page.
+  var DEFAULT_COLS = { date: 3, issuer: 4, recipient: 5, number: 6, docDate: 7, due: 8, type: 9, amount: 10, status: 11 };
+
+  // The site encodes each row's checkbox as  id§number§statusCode§docDate.
+  // Only these status codes may be acknowledged (see ACCEPT_onClick on the page).
+  var ACCEPTABLE_CODES = ['3', '4'];
 
   // SVG icons
   var ICON_VIEW = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="'+GREEN+'" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><circle cx="12" cy="15" r="2"/><path d="M10 15c0-1.1.9-2 2-2s2 .9 2 2"/></svg>';
   var ICON_PDF = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#d32f2f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><text x="7" y="18" font-size="7" fill="#d32f2f" stroke="none" font-weight="700" font-family="sans-serif">PDF</text></svg>';
   // Inbox/receive icon for "Accept and open"
   var ICON_ACCEPT = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>';
+  var ICON_BACK = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>';
+  var ICON_DOWNLOAD = '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>';
+  var ICON_LOGOUT = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>';
   var ICON_FIRST = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="11 17 6 12 11 7"/><polyline points="18 17 13 12 18 7"/><line x1="4" y1="6" x2="4" y2="18"/></svg>';
   var ICON_PREV = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="11 17 6 12 11 7"/><polyline points="18 17 13 12 18 7"/></svg>';
   var ICON_NEXT = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="13 7 18 12 13 17"/><polyline points="6 7 11 12 6 17"/></svg>';
   var ICON_LAST = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="13 7 18 12 13 17"/><polyline points="6 7 11 12 6 17"/><line x1="20" y1="6" x2="20" y2="18"/></svg>';
 
   function addViewport(doc) {
-    if (!doc.querySelector('meta[name="viewport"]')) {
-      var m = doc.createElement('meta');
+    var m = doc.querySelector('meta[name="viewport"]');
+    if (!m) {
+      m = doc.createElement('meta');
       m.name = 'viewport';
-      m.content = 'width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes';
       (doc.head || doc.getElementsByTagName('head')[0] || doc.documentElement).appendChild(m);
     }
+    // Overwrite rather than bail out: a page shipping its own desktop viewport
+    // would otherwise keep it.
+    m.content = 'width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes, viewport-fit=cover';
   }
 
   function injectCSS(doc, css) {
@@ -54,6 +82,8 @@
     s.textContent = css;
     (doc.head || doc.getElementsByTagName('head')[0] || doc.documentElement).appendChild(s);
   }
+
+  function clean(s) { return (s || '').replace(/\s+/g, ' ').trim(); }
 
   // ===== sessionStorage helpers (used to auto-open an invoice once it's been
   // accepted and the page has reloaded). Stored on the frame's window so
@@ -79,24 +109,73 @@
     } catch(e) { return null; }
   }
 
+  // Returns false while a redirect we already issued may still be in flight, or
+  // once we have bounced too many times — better to style whatever page we are
+  // on than to loop forever.
+  function takeRedirectBudget(win) {
+    var s = getStore(win);
+    var now = Date.now();
+    var st = { n: 0, ts: 0 };
+    if (s) {
+      try { var raw = s.getItem(REDIR_KEY); if (raw) st = JSON.parse(raw) || st; } catch(e) {}
+    }
+    if (now - st.ts > REDIR_WINDOW_MS) st = { n: 0, ts: 0 };
+    if (now - st.ts < REDIR_COOLDOWN_MS) return false;
+    if (st.n >= REDIR_MAX) return false;
+    st.n += 1; st.ts = now;
+    if (s) { try { s.setItem(REDIR_KEY, JSON.stringify(st)); } catch(e) {} }
+    return true;
+  }
+
   var isFrameset = !!document.querySelector('frameset');
-  var isLogin = !!document.querySelector('fieldset.loginForm') || !!document.getElementById('loginform');
+  // Require a real password field: a stray #loginform node on another page
+  // would otherwise be treated as the login screen and blank it out.
+  var isLogin = !!document.querySelector('input[type="password"]') &&
+                (!!document.querySelector('fieldset.loginForm') || !!document.getElementById('loginform'));
 
   // ===== LOGIN =====
   if (isLogin && !isFrameset) {
     addViewport(document);
+
+    // Mark the chain from the login box up to <body>, then hide only the page
+    // furniture around it. Blanket-hiding every body child (as before) blanks
+    // the whole screen whenever the form happens to sit inside a wrapper.
+    var loginBox = document.querySelector('fieldset.loginForm') || document.getElementById('loginform');
+    if (loginBox && document.body) {
+      loginBox.className = (loginBox.className ? loginBox.className + ' ' : '') + 'efm-login-box';
+      var node = loginBox;
+      while (node && node !== document.body) { node.setAttribute('data-efm-keep', '1'); node = node.parentElement; }
+      Array.prototype.slice.call(document.body.children).forEach(function(el) {
+        if (!el.hasAttribute('data-efm-keep') && el.tagName !== 'SCRIPT') {
+          el.style.cssText += ';display:none!important';
+        }
+      });
+      // Spacer cells hold only whitespace/&nbsp;, so :empty never matches them;
+      // stacked into blocks they leave a dead gap above the submit button.
+      loginBox.querySelectorAll('td').forEach(function(td) {
+        if (!clean(td.innerText) && !td.querySelector('input, select, textarea, button, img, a')) {
+          td.style.cssText += ';display:none!important';
+        }
+      });
+    }
+
     injectCSS(document, [
       '*, *::before, *::after { box-sizing:border-box }',
       'body { margin:0!important; padding:0!important; background:linear-gradient(160deg,'+GREEN_BG+',#fff 40%,'+GREEN_LIGHT+')!important; min-height:100vh!important; overflow-x:hidden!important; font-family:'+FONT+'!important }',
-      'body > table, body > div, body > center, body > noscript { display:none!important }',
-      'fieldset.loginForm { display:block!important; position:relative!important; top:auto!important; left:auto!important; margin:80px auto 20px auto!important; width:88%!important; max-width:340px!important; padding:28px 24px!important; border:none!important; background:#fff!important; border-radius:16px!important; box-shadow:0 4px 24px rgba(0,0,0,0.10)!important }',
-      'fieldset.loginForm legend { font-size:22px!important; font-weight:700!important; color:'+GREEN+'!important; font-family:'+FONT+'!important; padding:0 6px!important }',
-      'fieldset.loginForm table { width:100%!important; border-spacing:0!important }',
-      'fieldset.loginForm td { display:block!important; width:100%!important; padding:4px 0!important; font-size:14px!important; color:'+TEXT_SEC+'!important; font-family:'+FONT+'!important }',
-      'fieldset.loginForm input[type="text"], fieldset.loginForm input[type="password"] { width:100%!important; padding:12px 14px!important; font-size:16px!important; border-radius:10px!important; border:1.5px solid '+BORDER+'!important; background:#fafafa!important; font-family:'+FONT+'!important; color:'+TEXT+'!important; outline:none!important; -webkit-appearance:none!important }',
-      'fieldset.loginForm input:focus { border-color:'+GREEN+'!important; box-shadow:0 0 0 3px rgba(26,140,66,0.12)!important; background:#fff!important }',
-      'fieldset.loginForm input[type="submit"], fieldset.loginForm button { width:100%!important; padding:14px!important; font-size:16px!important; font-weight:600!important; margin-top:14px!important; background:'+GREEN+'!important; color:#fff!important; border:none!important; border-radius:10px!important; font-family:'+FONT+'!important; -webkit-appearance:none!important }',
-      'fieldset.loginForm a { display:inline-block!important; margin-top:14px!important; font-size:14px!important; color:'+GREEN+'!important; font-family:'+FONT+'!important; text-decoration:none!important }',
+      '[data-efm-keep] { display:block!important; position:static!important; width:auto!important; height:auto!important; border:none!important }',
+      'fieldset.loginForm, .efm-login-box { display:block!important; position:relative!important; top:auto!important; left:auto!important; margin:80px auto 20px auto!important; width:88%!important; max-width:340px!important; padding:28px 24px!important; border:none!important; background:#fff!important; border-radius:16px!important; box-shadow:0 4px 24px rgba(0,0,0,0.10)!important }',
+      // Floating the legend takes it out of the border-straddling layout, so it
+      // sits inside the card instead of hovering above its top edge.
+      '.efm-login-box legend { float:left!important; width:100%!important; font-size:22px!important; font-weight:700!important; color:'+GREEN+'!important; font-family:'+FONT+'!important; margin:0 0 12px 0!important; padding:0!important }',
+      '.efm-login-box table { width:100%!important; border-spacing:0!important }',
+      // The markup right-aligns the labels via align="right"; on a stacked
+      // mobile layout that reads as if they belong to the field above.
+      '.efm-login-box td { display:block!important; width:100%!important; padding:4px 0!important; font-size:14px!important; color:'+TEXT_SEC+'!important; font-family:'+FONT+'!important; text-align:left!important }',
+      '.efm-login-box td:empty { display:none!important }',
+      '.efm-login-box input[type="text"], .efm-login-box input[type="password"] { width:100%!important; padding:12px 14px!important; font-size:16px!important; border-radius:10px!important; border:1.5px solid '+BORDER+'!important; background:#fafafa!important; font-family:'+FONT+'!important; color:'+TEXT+'!important; outline:none!important; -webkit-appearance:none!important }',
+      '.efm-login-box input:focus { border-color:'+GREEN+'!important; box-shadow:0 0 0 3px rgba(26,140,66,0.12)!important; background:#fff!important }',
+      '.efm-login-box input[type="submit"], .efm-login-box button { width:100%!important; padding:14px!important; font-size:16px!important; font-weight:600!important; margin-top:14px!important; background:'+GREEN+'!important; color:#fff!important; border:none!important; border-radius:10px!important; font-family:'+FONT+'!important; -webkit-appearance:none!important }',
+      '.efm-login-box a { display:inline-block!important; margin-top:14px!important; font-size:14px!important; color:'+GREEN+'!important; font-family:'+FONT+'!important; text-decoration:none!important }',
     ].join('\n'));
     return;
   }
@@ -104,17 +183,23 @@
   // ===== FRAMESET =====
   if (isFrameset) {
     addViewport(document);
-    var outerFS = document.querySelector('frameset');
-    var innerFS = document.querySelector('frameset frameset');
-    if (outerFS) outerFS.setAttribute('rows', '0,*');
-    if (innerFS) innerFS.setAttribute('cols', '0,*');
 
-    var cf = document.querySelector('frame[name="frRight"]');
+    // Pick the frame before collapsing anything — afterwards the sizes lie.
+    var cf = pickContentFrame(document);
     if (cf) {
+      var outerFS = document.querySelector('frameset');
+      var innerFS = document.querySelector('frameset frameset');
+      var savedFS = [];
+      if (outerFS) { savedFS.push([outerFS, 'rows', outerFS.getAttribute('rows')]); outerFS.setAttribute('rows', '0,*'); }
+      if (innerFS) { savedFS.push([innerFS, 'cols', innerFS.getAttribute('cols')]); innerFS.setAttribute('cols', '0,*'); }
+
+      var everStyled = false;
+
       function onFrameLoad() {
         try {
           var doc = cf.contentDocument || cf.contentWindow.document;
           if (!doc || !doc.body) return;
+          if (doc.readyState === 'loading') return;
           if (!doc.body.innerHTML || doc.body.innerHTML.length < 10) return;
 
           // Auto-redirect only if NOT already on the invoice list
@@ -124,22 +209,22 @@
           var isOnInvoice = false;
           try { isOnInvoice = cf.contentWindow.location.pathname.indexOf('/invoice/') === 0; } catch(e4) {}
 
-          if (!isAlreadyOnList && !isOnInvoice) {
+          // Skip the post-login welcome / "you have N new invoices"
+          // interstitials, but only while the redirect budget allows it.
+          if (!isAlreadyOnList && !isOnInvoice && !doc.querySelector('table.dgMain')) {
             var bodyText = doc.body.innerText || '';
-            // Welcome screen: "Добре дошли"
-            if (bodyText.indexOf('Добре дошли') > -1) {
-              cf.contentWindow.location.href = '/main.php?page=invPrevRecipient';
-              return;
-            }
-            // Notification screen: "нови фактури" or "непрочетени"
-            if (bodyText.indexOf('нови фактури') > -1 ||
+            if (bodyText.indexOf('Добре дошли') > -1 ||
+                bodyText.indexOf('нови фактури') > -1 ||
                 bodyText.indexOf('непрочетени') > -1) {
-              cf.contentWindow.location.href = '/main.php?page=invPrevRecipient';
+              if (takeRedirectBudget(cf.contentWindow)) {
+                cf.contentWindow.location.replace(LIST_URL);
+              }
               return;
             }
           }
 
           addViewport(doc);
+          patchWindowOpen(cf.contentWindow);
 
           var framePath = '';
           try { framePath = cf.contentWindow.location.pathname + cf.contentWindow.location.search; } catch(e2) {}
@@ -153,10 +238,12 @@
           var oldCards = doc.getElementById('efm-cards'); if (oldCards) oldCards.remove();
           var oldMarker = doc.getElementById('efm-detail-styled'); if (oldMarker) oldMarker.remove();
           var oldLineItems = doc.querySelector('.efm-line-items'); if (oldLineItems) oldLineItems.remove();
+          var oldBar = doc.getElementById('efm-actionbar'); if (oldBar) oldBar.remove();
 
           if (isDetail) {
             injectCSS(doc, getInvoiceDetailCSS());
             transformInvoiceDetail(doc);
+            addDetailActionBar(doc);
           } else {
             injectCSS(doc, getContentCSS());
             hideAdBanner(doc);
@@ -168,14 +255,9 @@
               return;
             }
             transformInvoiceList(doc);
+            addExitButton(doc);
           }
-          addExitButton(doc);
-
-          // Override window.open so invoice preview stays in-frame
-          cf.contentWindow.open = function(url, n, f) {
-            if (url && url.indexOf('/invoice/') !== -1) { cf.contentWindow.location.href = url; return cf.contentWindow; }
-            return null;
-          };
+          everStyled = true;
         } catch(e) {}
       }
       cf.addEventListener('load', onFrameLoad);
@@ -190,17 +272,46 @@
           if (doc.body.innerHTML && doc.body.innerHTML.length > 50) onFrameLoad();
         } catch(e) {}
       }, 500);
+
+      // Last resort: if nothing ever got styled, hand the desktop frameset back
+      // instead of leaving a blank screen.
+      setTimeout(function() {
+        if (everStyled) return;
+        savedFS.forEach(function(s) {
+          if (s[2] === null || s[2] === undefined) s[0].removeAttribute(s[1]);
+          else s[0].setAttribute(s[1], s[2]);
+        });
+        savedFS = [];
+      }, WATCHDOG_MS);
     }
     return;
   }
 
+  // frRight is the content frame today; fall back to other common names and
+  // finally to the largest frame, rather than bailing out on an unknown layout.
+  function pickContentFrame(doc) {
+    var named = doc.querySelector('frame[name="frRight"]') ||
+                doc.querySelector('frame[name="frMain"]') ||
+                doc.querySelector('frame[name="main"]');
+    if (named) return named;
+    var frames = doc.querySelectorAll('frame');
+    if (!frames.length) return null;
+    var best = null, bestArea = -1;
+    for (var i = 0; i < frames.length; i++) {
+      var area = (frames[i].offsetWidth || 0) * (frames[i].offsetHeight || 0);
+      if (area > bestArea) { bestArea = area; best = frames[i]; }
+    }
+    return best;
+  }
+
   // ===== STANDALONE PAGES =====
   var path = location.pathname;
+  patchWindowOpen(window);
   if (path.indexOf('/invoice/') === 0) {
     addViewport(document);
     injectCSS(document, getInvoiceDetailCSS());
     transformInvoiceDetail(document);
-    addExitButton(document);
+    addDetailActionBar(document);
     return;
   }
   addViewport(document);
@@ -213,6 +324,35 @@
   }
   transformInvoiceList(document);
   addExitButton(document);
+
+  // ===== WINDOW.OPEN =====
+  // invoicePreview() pops a 700x700 desktop window; keep that navigation inline
+  // instead. Everything else (notably PDFs) must keep working, so delegate to
+  // the real window.open rather than swallowing the call.
+  function patchWindowOpen(win) {
+    try {
+      if (win.__efmOpenPatched) return;
+      var origOpen = win.open;
+      win.open = function(url, name, features) {
+        if (url && url.indexOf('/invoice/') !== -1 && !/\.pdf($|\?)/i.test(url)) {
+          win.location.href = url;
+          return win;
+        }
+        try { return origOpen.call(win, url, name, features); } catch(e) { return null; }
+      };
+      win.__efmOpenPatched = true;
+    } catch(e) {}
+  }
+
+  // Open a PDF outside the frameset: a new tab if the browser allows it,
+  // otherwise take over the top-level window (iOS then uses its own viewer).
+  function openPDF(win, url) {
+    var w = null;
+    try { w = win.open(url, '_blank'); } catch(e) {}
+    if (!w) {
+      try { win.top.location.href = url; } catch(e2) { win.location.href = url; }
+    }
+  }
 
   // ===== HIDE ADS =====
   function hideAdBanner(doc) {
@@ -228,21 +368,24 @@
   }
 
   // ===== ACCEPT (acknowledge) a single new invoice =====
-  // Approach: uncheck every other invoice checkbox in the form (so only this
-  // row is acknowledged), check this row's checkbox, then click the global
-  // #ACCEPT button. The site's own form handler does the rest. We stash the
-  // invoice id in sessionStorage so the page that loads after the submit
-  // can auto-redirect into the now-acknowledged invoice.
-  function acceptAndOpenInvoice(doc, win, row, c, displayNumber) {
-    var checkbox = c[0].querySelector('input[type="checkbox"]');
+  // The page keeps its selection in the hidden #global_ids field ("§id§§id§…"),
+  // which ACCEPT_onClick copies into the submitted form. Writing that field
+  // directly is deterministic — it does not depend on each checkbox's inline
+  // onclick handler having fired, which is what used to make this flaky.
+  // ACCEPT_onClick also rejects the submit if any *checked* row has a status
+  // code outside 3/4, so every other box is cleared first.
+  function acceptAndOpenInvoice(doc, win, checkbox, displayNumber) {
     var acceptBtn = doc.getElementById('ACCEPT');
+    var globalIds = doc.getElementById('global_ids');
 
-    if (!checkbox) {
-      win.alert('Не може да се приеме автоматично: липсва поле за избор на фактурата.');
+    if (!acceptBtn || !globalIds) {
+      win.alert('Не може да се приеме автоматично: страницата не поддържа приемане.');
       return;
     }
-    if (!acceptBtn) {
-      win.alert('Не може да се приеме автоматично: липсва бутон за приемане на фактурата.');
+
+    var invId = String(checkbox.value || '').split('§')[0];
+    if (!/^\d+$/.test(invId)) {
+      win.alert('Не може да се приеме автоматично: неразпознат идентификатор на фактурата.');
       return;
     }
 
@@ -250,45 +393,73 @@
                  'След приемане фактурата ще се отвори автоматично.';
     if (!win.confirm(prompt)) return;
 
-    // The site tracks selection via the checkboxes' own onclick handlers
-    // (not via .checked alone), so we must dispatch real native clicks
-    // instead of just setting .checked. Otherwise the ACCEPT handler reports
-    // "Моля, маркирайте фактури".
-    var form = checkbox.form || doc.querySelector('form');
-    var scope = form ? form : doc;
+    // Select exactly this row, nothing else.
+    var cbs = doc.getElementsByName('chk');
+    for (var i = 0; i < cbs.length; i++) cbs[i].checked = false;
+    checkbox.checked = true;
+    globalIds.value = '§' + invId + '§';
 
-    // Safety: uncheck every other invoice checkbox in the same form so we
-    // don't accidentally accept anything else. Click them to fire their
-    // onclick handlers and keep the site's selection state in sync.
-    var cbs = scope.querySelectorAll('input[type="checkbox"]');
-    for (var i = 0; i < cbs.length; i++) {
-      var other = cbs[i];
-      if (other === checkbox) continue;
-      if (other.checked) {
-        try { other.click(); } catch(e) { other.checked = false; }
+    setPending(win, invId);
+
+    // The site asks for confirmation a second time ("Моля, потвърдете
+    // получаване…"). We already asked, so answer it for the user.
+    var origConfirm = win.confirm;
+    win.confirm = function() { return true; };
+    try {
+      acceptBtn.click();
+    } catch(e) {
+      var form = acceptBtn.form || doc.getElementById('acc_rej_form');
+      if (form) { try { form.btn_action.value = 'ACCEPT'; form.ids.value = globalIds.value; form.submit(); } catch(ee) {} }
+    }
+    win.setTimeout(function() { win.confirm = origConfirm; }, 3000);
+  }
+
+  // ===== COLUMN MAPPING =====
+  function findHeaderRow(table) {
+    var byClass = table.querySelector('tr.dgHeader');
+    if (byClass) return byClass;
+    var trs = table.querySelectorAll('tr');
+    for (var i = 0; i < trs.length; i++) {
+      if (trs[i].querySelector('th')) return trs[i];
+    }
+    return null;
+  }
+
+  // Read the column positions off the header row so an added or removed column
+  // doesn't silently drop every invoice.
+  function mapColumns(table) {
+    var cols = {};
+    var matches = 0;
+    var headRow = findHeaderRow(table);
+    if (headRow) {
+      var hcells = headRow.querySelectorAll('th, td');
+      for (var i = 0; i < hcells.length; i++) {
+        var h = clean(hcells[i].innerText).toLowerCase();
+        if (!h) continue;
+        if (cols.issuer === undefined && /издател|доставчик|подател/.test(h)) cols.issuer = i;
+        else if (cols.recipient === undefined && /получател/.test(h)) cols.recipient = i;
+        else if (cols.number === undefined && /номер|№/.test(h)) cols.number = i;
+        else if (cols.due === undefined && /падеж|срок/.test(h)) cols.due = i;
+        else if (cols.status === undefined && /статус|състояние/.test(h)) cols.status = i;
+        else if (cols.amount === undefined && /сума|стойност/.test(h)) cols.amount = i;
+        else if (cols.type === undefined && /тип|вид/.test(h)) cols.type = i;
+        else if (cols.date === undefined && /изпр|получен/.test(h)) cols.date = i;
+        else if (cols.docDate === undefined && /док/.test(h)) cols.docDate = i;
+        else continue;
+        matches++;
       }
     }
-
-    // Force a clean check->uncheck->check cycle so that whichever event the
-    // site listens to (click / change / both) fires with the box ending up
-    // checked.
-    if (checkbox.checked) {
-      try { checkbox.click(); } catch(e) {}
+    // A header we barely understood is worse than none: a partial mapping mixed
+    // with the defaults would scramble the cards.
+    if (matches < 3) return DEFAULT_COLS;
+    for (var k in DEFAULT_COLS) {
+      if (DEFAULT_COLS.hasOwnProperty(k) && cols[k] === undefined) cols[k] = DEFAULT_COLS[k];
     }
-    try { checkbox.click(); } catch(e) { checkbox.checked = true; }
+    return cols;
+  }
 
-    // Stash id so we can auto-open after the post-submit reload. Prefer the
-    // checkbox value (the desktop form sends this as the invoice DB id).
-    // Require a multi-digit numeric value to skip stub values like "1".
-    var pendingId = checkbox.value && /^\d{4,}$/.test(checkbox.value) ? checkbox.value : '';
-    if (pendingId) setPending(win, pendingId);
-
-    // Trigger the site's own ACCEPT handler.
-    try { acceptBtn.click(); }
-    catch(e) {
-      // Fallback: submit the surrounding form directly.
-      if (form) try { form.submit(); } catch(ee) {}
-    }
+  function cellText(cells, idx) {
+    return (idx !== undefined && cells[idx]) ? clean(cells[idx].innerText) : '';
   }
 
   // ===== TRANSFORM INVOICE LIST INTO CARDS =====
@@ -319,7 +490,8 @@
 
     // Hide flag_marker and hr via CSS (more reliable than JS on iOS Safari)
     // JS hiding as fallback too
-    var hideEls = ['flag_marker', 'flag_marker_wrapper', 'flag_add_container'];
+    var hideEls = ['flag_marker', 'flag_marker_wrapper', 'flag_add_container',
+                   'show_shopping_cart', 'hintdiv', 'newVersion'];
     hideEls.forEach(function(id) {
       var el = doc.getElementById(id);
       if (el) el.style.cssText += 'display:none!important';
@@ -334,34 +506,52 @@
     var dataRows = table.querySelectorAll('tr.dgItem, tr.differ');
     if (dataRows.length === 0) return;
 
-    // Fixed column indices (verified):
-    // 0=checkbox, 1=icons, 2=empty, 3=sendDate, 4=issuer, 5=recipient,
-    // 6=number, 7=docDate, 8=dueDate, 9=type, 10=amount, 11=status
+    var cols = mapColumns(table);
     var container = doc.createElement('div');
     container.id = 'efm-cards';
+    var cardCount = 0;
 
     var win = doc.defaultView || window;
+    var hasAcceptBtn = !!doc.getElementById('ACCEPT') && !!doc.getElementById('global_ids');
 
     dataRows.forEach(function(row) {
       var c = row.querySelectorAll('td');
-      if (c.length < 12) return;
+      if (c.length < 4) return;
 
-      var status = (c[11].innerText || '').trim();
-      var isNew = status.toLowerCase().indexOf('нова') > -1;
+      var status = cellText(c, cols.status);
+      var issuer = cellText(c, cols.issuer);
+      var number = cellText(c, cols.number);
+      var amountText = cellText(c, cols.amount);
+      var dateText = cellText(c, cols.date);
 
-      // Extract invoice IDs from the original links' javascript: hrefs
+      // Nothing recognisable in this row: skip it rather than emit a blank card.
+      if (!issuer && !number && !amountText) return;
+
+      var checkbox = row.querySelector('input[type="checkbox"]');
+
+      // "id§number§statusCode§docDate" — the most reliable source of both the
+      // invoice id and whether the row still needs acknowledging.
+      var parts = checkbox ? String(checkbox.value || '').split('§') : [];
+      var rowId = /^\d+$/.test(parts[0] || '') ? parts[0] : '';
+      var canAccept = hasAcceptBtn && !!checkbox && ACCEPTABLE_CODES.indexOf(parts[2]) > -1;
+      var isNew = canAccept || status.toLowerCase().indexOf('нова') > -1;
+
+      // Prefer the ids in the original links' javascript: hrefs, fall back to
+      // the checkbox id (they are the same invoice id).
       var viewId = '', pdfId = '';
-      c[1].querySelectorAll('a').forEach(function(a) {
+      row.querySelectorAll('a').forEach(function(a) {
         var href = a.getAttribute('href') || '';
-        if (a.title === 'Преглед') {
-          var m = href.match(/invoicePreview\('(\d+)'\)/);
-          if (m) viewId = m[1];
-        }
-        if (a.title === 'PDF') {
-          var m2 = href.match(/invoicePreviewPDF\('(\d+)'\)/);
-          if (m2) pdfId = m2[1];
-        }
+        var m = href.match(/invoicePreview\('(\d+)'\)/);
+        if (m) viewId = m[1];
+        var m2 = href.match(/invoicePreviewPDF\('(\d+)'\)/);
+        if (m2) pdfId = m2[1];
       });
+      // Only an already-acknowledged row may be previewed, so the fallback is
+      // limited to those — the server refuses to render an unaccepted invoice.
+      if (!canAccept && rowId) {
+        if (!viewId) viewId = rowId;
+        if (!pdfId) pdfId = rowId;
+      }
 
       var card = doc.createElement('div');
       card.className = 'efm-card' + (isNew ? ' efm-card-new' : '');
@@ -371,8 +561,7 @@
         statusBadge = '<div class="efm-card-status efm-new">Нова</div>';
       }
 
-      var amountText = (c[10].innerText || '').trim();
-      var typeText = (c[9].innerText || '').trim();
+      var typeText = cellText(c, cols.type);
       var amountBlock = '';
       if (amountText) {
         amountBlock = '<div class="efm-card-amount">' + amountText +
@@ -381,12 +570,13 @@
         amountBlock = '<div class="efm-card-type efm-card-type-only">' + typeText + '</div>';
       }
 
-      var dueText = (c[8].innerText || '').trim();
-      var detailsParts = ['<span class="efm-card-label">№:</span> ' + (c[6].innerText || '').trim()];
+      var dueText = cellText(c, cols.due);
+      var detailsParts = [];
+      if (number) detailsParts.push('<span class="efm-card-label">№:</span> ' + number);
       if (dueText) detailsParts.push('<span class="efm-card-label">Срок:</span> ' + dueText);
 
       var noticeBlock = '';
-      if (isNew && !viewId) {
+      if (canAccept) {
         // The site doesn't expose Преглед/PDF for unaccepted invoices,
         // so show a short explainer above the action button.
         noticeBlock = '<div class="efm-card-notice">' +
@@ -396,14 +586,14 @@
 
       card.innerHTML =
         '<div class="efm-card-top">' +
-          '<div class="efm-card-date">' + (c[3].innerText || '').trim() + '</div>' +
+          '<div class="efm-card-date">' + dateText + '</div>' +
           statusBadge +
         '</div>' +
         '<div class="efm-card-main">' +
           amountBlock +
-          '<div class="efm-card-issuer">' + (c[4].innerText || '').trim() + '</div>' +
+          '<div class="efm-card-issuer">' + issuer + '</div>' +
         '</div>' +
-        '<div class="efm-card-details">' + detailsParts.join(' &nbsp; ') + '</div>' +
+        (detailsParts.length ? '<div class="efm-card-details">' + detailsParts.join(' &nbsp; ') + '</div>' : '') +
         noticeBlock;
 
       // Build action buttons with onclick handlers that call page functions directly
@@ -419,8 +609,7 @@
         (function(id) {
           vl.addEventListener('click', function(e) {
             e.preventDefault();
-            // Navigate directly to invoice URL (the window.open override will catch invoicePreview)
-            doc.defaultView.location.href = '/invoice/' + id + '/';
+            win.location.href = '/invoice/' + id + '/';
           });
         })(viewId);
         actionsDiv.appendChild(vl);
@@ -434,7 +623,7 @@
         (function(id) {
           pl.addEventListener('click', function(e) {
             e.preventDefault();
-            try { doc.defaultView.invoicePreviewPDF(id); } catch(err) { doc.defaultView.location.href = '/invoice/' + id + '/?pdf=1'; }
+            openPDF(win, '/invoice/' + id + '/' + id + '.pdf');
           });
         })(pdfId);
         actionsDiv.appendChild(pl);
@@ -443,38 +632,35 @@
       // For unaccepted invoices the desktop UI doesn't render Преглед/PDF
       // links — instead the user is expected to tick the row and click the
       // global ACCEPT button. Surface that as an in-card action.
-      if (isNew && !viewId && !pdfId) {
-        var rowCheckbox = c[0].querySelector('input[type="checkbox"]');
-        var globalAccept = doc.getElementById('ACCEPT');
-        if (rowCheckbox && globalAccept) {
-          var ack = doc.createElement('a');
-          ack.href = '#';
-          ack.className = 'efm-action-btn efm-action-accept';
-          ack.innerHTML = ICON_ACCEPT + '<span>Приеми и отвори</span>';
-          ack.title = 'Приеми и отвори';
-          (function(rowRef, cRef, num) {
-            ack.addEventListener('click', function(e) {
-              e.preventDefault();
-              acceptAndOpenInvoice(doc, win, rowRef, cRef, num);
-            });
-          })(row, c, (c[6].innerText || '').trim());
-          actionsDiv.appendChild(ack);
-        }
+      if (canAccept) {
+        var ack = doc.createElement('a');
+        ack.href = '#';
+        ack.className = 'efm-action-btn efm-action-accept';
+        ack.innerHTML = ICON_ACCEPT + '<span>Приеми и отвори</span>';
+        ack.title = 'Приеми и отвори';
+        (function(cbRef, num) {
+          ack.addEventListener('click', function(e) {
+            e.preventDefault();
+            acceptAndOpenInvoice(doc, win, cbRef, num);
+          });
+        })(checkbox, number);
+        actionsDiv.appendChild(ack);
       }
 
-      card.appendChild(actionsDiv);
+      if (actionsDiv.children.length) card.appendChild(actionsDiv);
       container.appendChild(card);
+      cardCount++;
     });
+
+    // Never hide the working desktop grid unless we actually built a
+    // replacement for it — otherwise the user gets a blank page.
+    if (cardCount === 0) return;
 
     // Transform pagination
     var pagingTd = outerTable.querySelector('tr:first-child > td.dgMain');
     if (pagingTd) {
       var pagingDiv = doc.createElement('div');
       pagingDiv.className = 'efm-paging';
-
-      // Replace text-based paging with icon buttons
-      var links = pagingTd.querySelectorAll('a');
-      var spans = pagingTd.querySelectorAll('span.page_no');
 
       // Parse paging elements: CODE=disabled nav, A=clickable, B=current page
       var pagingNodes = pagingTd.childNodes;
@@ -485,31 +671,15 @@
         var txt = el.textContent.trim();
         if (!txt) continue;
         var isLink = el.tagName === 'A' && el.href;
+        var navIcon = txt === '|<' ? ICON_FIRST : txt === '<<' ? ICON_PREV :
+                      txt === '>>' ? ICON_NEXT : txt === '>|' ? ICON_LAST : null;
         var newEl;
 
-        if (txt === '|<') {
+        if (navIcon) {
           newEl = doc.createElement(isLink ? 'a' : 'span');
           if (isLink) newEl.href = el.href;
           newEl.className = 'efm-page-btn' + (isLink ? '' : ' efm-page-disabled');
-          newEl.innerHTML = ICON_FIRST;
-          pagingDiv.appendChild(newEl);
-        } else if (txt === '<<') {
-          newEl = doc.createElement(isLink ? 'a' : 'span');
-          if (isLink) newEl.href = el.href;
-          newEl.className = 'efm-page-btn' + (isLink ? '' : ' efm-page-disabled');
-          newEl.innerHTML = ICON_PREV;
-          pagingDiv.appendChild(newEl);
-        } else if (txt === '>>') {
-          newEl = doc.createElement(isLink ? 'a' : 'span');
-          if (isLink) newEl.href = el.href;
-          newEl.className = 'efm-page-btn' + (isLink ? '' : ' efm-page-disabled');
-          newEl.innerHTML = ICON_NEXT;
-          pagingDiv.appendChild(newEl);
-        } else if (txt === '>|') {
-          newEl = doc.createElement(isLink ? 'a' : 'span');
-          if (isLink) newEl.href = el.href;
-          newEl.className = 'efm-page-btn' + (isLink ? '' : ' efm-page-disabled');
-          newEl.innerHTML = ICON_LAST;
+          newEl.innerHTML = navIcon;
           pagingDiv.appendChild(newEl);
         } else if (/^\d+$/.test(txt)) {
           var isCurrent = el.tagName === 'B' || el.tagName === 'STRONG' || !isLink;
@@ -557,13 +727,19 @@
     marker.style.display = 'none';
     doc.body.appendChild(marker);
 
+    var win = doc.defaultView || window;
+
     // Helper: forcefully hide an element (beats any CSS specificity)
     function forceHide(el) {
       el.setAttribute('style', (el.getAttribute('style') || '') + ';display:none!important;visibility:hidden!important;height:0!important;overflow:hidden!important');
     }
 
-    // Remove ALL toolbar ULs (top and bottom button bars: PDF, Оригинал, etc.)
+    // Remove the desktop toolbars (PDF / Оригинал / Копие / Затвори) along with
+    // the .menu_h bars that wrap them — those keep ~30px of empty green each.
     doc.querySelectorAll('ul').forEach(function(ul) { forceHide(ul); });
+    doc.querySelectorAll('.menu_h').forEach(function(m) { forceHide(m); });
+    // Signature applet placeholder
+    doc.querySelectorAll('object').forEach(function(o) { forceHide(o); });
 
     // Remove "Този документ е подписан с..." table
     doc.querySelectorAll('table').forEach(function(tbl) {
@@ -624,7 +800,7 @@
       var headerTHs = lineTable.querySelectorAll('tr:first-child th');
       var amtLabels = [];
       for (var hi = 2; hi < headerTHs.length; hi++) {
-        amtLabels.push(headerTHs[hi].innerText.trim().replace(/\n/g, ' '));
+        amtLabels.push(clean(headerTHs[hi].innerText).replace(/\/\s*$/, ''));
       }
 
       var drows = lineTable.querySelectorAll('tr.drow');
@@ -639,12 +815,12 @@
           currentItem.className = 'efm-line-item';
           currentItem.innerHTML =
             '<div class="efm-li-num">' + cells[0].innerText.trim() + '</div>' +
-            '<div class="efm-li-desc">' + cells[1].innerText.trim() + '</div>';
+            '<div class="efm-li-desc">' + clean(cells[1].innerText) + '</div>';
           cardContainer.appendChild(currentItem);
         } else if (currentItem && cells.length >= 3) {
           var amountsHtml = '<div class="efm-li-amounts">';
           for (var ai = 1; ai < cells.length; ai++) {
-            var val = cells[ai].innerText.trim();
+            var val = clean(cells[ai].innerText);
             var label = amtLabels[ai - 1] || '';
             if (val) {
               amountsHtml += '<div class="efm-li-amt"><span class="efm-li-amt-label">' + label + '</span><span class="efm-li-amt-val">' + val + '</span></div>';
@@ -660,21 +836,120 @@
         lineTable.parentNode.insertBefore(cardContainer, lineTable.nextSibling);
       }
     }
+
+    // Spacer tables would otherwise render as empty white cards.
+    doc.querySelectorAll('body > table').forEach(function(tbl) {
+      if (!clean(tbl.innerText) && !tbl.querySelector('img')) forceHide(tbl);
+    });
+
+    fixWideTables(doc, win);
+  }
+
+  // Some invoices carry an extra wide table (e.g. vehicle details:
+  // Шаси No / Регистрационен No / Двигател No / Марка / Модел) that pushes the
+  // whole page sideways. A header row + a value row becomes a stacked
+  // label/value list; anything else just gets its own horizontal scroller.
+  function fixWideTables(doc, win) {
+    // documentElement.clientWidth is the layout viewport; window.innerWidth
+    // grows to the overflowed content on WebKit, which would hide the very
+    // overflow we are looking for.
+    var limit = doc.documentElement.clientWidth || win.innerWidth;
+    doc.querySelectorAll('table').forEach(function(tbl) {
+      if (tbl.getAttribute('data-efm-fixed')) return;
+      var rect = tbl.getBoundingClientRect();
+      if (rect.width <= limit + 1 || rect.height === 0) return;
+      tbl.setAttribute('data-efm-fixed', '1');
+
+      var rows = tbl.rows;
+      if (rows.length === 2 && rows[0].cells.length === rows[1].cells.length && rows[0].cells.length > 2) {
+        var list = doc.createElement('div');
+        list.className = 'efm-kv';
+        for (var i = 0; i < rows[0].cells.length; i++) {
+          var label = clean(rows[0].cells[i].innerText);
+          var value = clean(rows[1].cells[i].innerText);
+          if (!label && !value) continue;
+          var item = doc.createElement('div');
+          item.className = 'efm-kv-item';
+          item.innerHTML = '<span class="efm-kv-label">' + label + '</span>' +
+                           '<span class="efm-kv-val">' + value + '</span>';
+          list.appendChild(item);
+        }
+        if (list.children.length) {
+          tbl.parentNode.insertBefore(list, tbl.nextSibling);
+          tbl.setAttribute('style', (tbl.getAttribute('style') || '') + ';display:none!important');
+          return;
+        }
+      }
+      tbl.setAttribute('style', (tbl.getAttribute('style') || '') + ';display:block!important;overflow-x:auto!important;max-width:100%!important');
+    });
+  }
+
+  // ===== DETAIL ACTION BAR (back to list + PDF) =====
+  // Without this there is no way back to the invoice list: the frameset menu is
+  // collapsed away and the site's own "Затвори" lives in the hidden toolbar.
+  function addDetailActionBar(doc) {
+    if (doc.getElementById('efm-actionbar')) return;
+    var win = doc.defaultView || window;
+    var m = (win.location.pathname || '').match(/\/invoice\/(\d+)/);
+    var id = m ? m[1] : '';
+
+    var bar = doc.createElement('div');
+    bar.id = 'efm-actionbar';
+
+    var back = doc.createElement('a');
+    back.href = '#';
+    back.className = 'efm-bar-btn efm-bar-back';
+    back.innerHTML = ICON_BACK + '<span>Към списъка</span>';
+    back.addEventListener('click', function(e) {
+      e.preventDefault();
+      win.location.href = LIST_URL;
+    });
+    bar.appendChild(back);
+
+    if (id) {
+      var pdf = doc.createElement('a');
+      pdf.href = '#';
+      pdf.className = 'efm-bar-btn efm-bar-pdf';
+      pdf.innerHTML = ICON_DOWNLOAD + '<span>PDF</span>';
+      pdf.addEventListener('click', function(e) {
+        e.preventDefault();
+        openPDF(win, '/invoice/' + id + '/' + id + '.pdf');
+      });
+      bar.appendChild(pdf);
+    }
+
+    // Logout lives in the bar here rather than floating over the invoice
+    // header, which it used to cover on a narrow screen.
+    var out = doc.createElement('a');
+    out.href = '#';
+    out.className = 'efm-bar-btn efm-bar-exit';
+    out.title = 'Изход';
+    out.innerHTML = ICON_LOGOUT;
+    out.addEventListener('click', function(e) {
+      e.preventDefault();
+      logout(win);
+    });
+    bar.appendChild(out);
+
+    doc.body.appendChild(bar);
+  }
+
+  function logout(win) {
+    if (!win.confirm('Изход?')) return;
+    try { win.top.location.href = '/index.php?logout=true'; }
+    catch(e) { win.location.href = '/index.php?logout=true'; }
   }
 
   // ===== EXIT BUTTON (replaces hamburger menu) =====
   function addExitButton(doc) {
     if (doc.getElementById('efm-exit-btn')) return;
+    var win = doc.defaultView || window;
     var btn = doc.createElement('div');
     btn.id = 'efm-exit-btn';
     btn.innerHTML = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>';
     btn.title = 'Logout';
     btn.style.cssText = 'position:fixed;top:10px;right:10px;z-index:99999;width:44px;height:44px;background:#d32f2f;color:#fff;display:flex;align-items:center;justify-content:center;border-radius:12px;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,0.15);-webkit-tap-highlight-color:transparent';
-    btn.addEventListener('click', function() {
-      if (confirm('Изход?')) {
-        try { window.top.location.href = '/index.php?logout=true'; } catch(e) { location.href = '/index.php?logout=true'; }
-      }
-    });
+    btn.addEventListener('click', function() { logout(win); });
     doc.body.appendChild(btn);
   }
 
@@ -744,10 +1019,11 @@
 
       'div.hr { display:none!important }',
       '#flag_marker, #flag_marker_wrapper, #flag_add_container, #container_controlls { display:none!important }',
+      '#show_shopping_cart, #hintdiv, #newVersion { display:none!important }',
       'img[src*="button-add"] { display:none!important }',
       '#toggle_filter { display:none!important }',
       '#toggle_filter + td, img#toggle_filter { display:none!important }',
-      '#ACCEPT, #DOWNLOAD, #EXPORT_TO_XLS { display:none!important }',
+      '#ACCEPT, #APPROVE, #APPROVE_ALL, #DOWNLOAD, #DOWNLOAD_PDF, #EXPORT_TO_XLS, #DOCUMENTS_FORWARD, #BTN_SBM, #btn2 { display:none!important }',
     ].join('\n');
   }
 
@@ -755,13 +1031,13 @@
   function getInvoiceDetailCSS() {
     return [
       '*, *::before, *::after { box-sizing:border-box }',
-      'body { margin:0!important; padding:10px!important; font-family:'+FONT+'!important; font-size:13px!important; color:'+TEXT+'!important; background:'+GREEN_BG+'!important; -webkit-text-size-adjust:100%!important; line-height:1.5!important }',
+      'body { margin:0!important; padding:10px 10px calc(76px + env(safe-area-inset-bottom))!important; font-family:'+FONT+'!important; font-size:13px!important; color:'+TEXT+'!important; background:'+GREEN_BG+'!important; -webkit-text-size-adjust:100%!important; line-height:1.5!important; overflow-x:hidden!important }',
       'table, tr, td, th, p, span, a, div, b, i, strong, em, font { font-family:'+FONT+'!important }',
       'table { max-width:100%!important; word-wrap:break-word!important; overflow-wrap:break-word!important }',
       'td, th { font-size:12px!important; padding:4px 3px!important }',
 
-      // Hide all toolbar ULs
-      'ul { display:none!important }',
+      // Hide the desktop toolbars and their wrappers
+      'ul, .menu_h { display:none!important }',
 
       // Card for main content tables
       'body > table { background:#fff!important; border-radius:'+RADIUS+'!important; box-shadow:'+SHADOW+'!important; border:1px solid '+BORDER+'!important; padding:6px!important; margin-bottom:8px!important; width:100%!important }',
@@ -783,8 +1059,26 @@
       '.efm-li-amt-label { display:block; font-size:10px; color:#888; text-transform:uppercase; letter-spacing:0.3px; font-weight:600 }',
       '.efm-li-amt-val { display:block; font-size:15px; font-weight:700; color:'+TEXT+' }',
 
+      // Stacked replacement for wide tables
+      '.efm-kv { background:#fff; border:1px solid '+BORDER+'; border-radius:'+RADIUS+'; padding:12px; margin:8px 0; box-shadow:'+SHADOW+' }',
+      '.efm-kv-item { display:flex; justify-content:space-between; gap:12px; padding:5px 0; border-bottom:1px solid #f2f2f2 }',
+      '.efm-kv-item:last-child { border-bottom:none }',
+      '.efm-kv-label { font-size:11px; color:#888; text-transform:uppercase; letter-spacing:0.3px; font-weight:600; flex:0 0 auto }',
+      '.efm-kv-val { font-size:13px; font-weight:600; color:'+TEXT+'; text-align:right; word-break:break-word }',
+
       // Totals
       '.total td, .bt td { border-top:2px solid '+GREEN+'!important; font-weight:700!important }',
+
+      // Bottom action bar
+      '#efm-actionbar { position:fixed!important; left:0; right:0; bottom:0; z-index:99998; display:flex; gap:10px; padding:10px 12px calc(10px + env(safe-area-inset-bottom)); background:rgba(255,255,255,0.96); -webkit-backdrop-filter:blur(10px); backdrop-filter:blur(10px); border-top:1px solid '+BORDER+' }',
+      '.efm-bar-btn { display:flex!important; align-items:center; justify-content:center; gap:8px; min-height:46px; border-radius:12px; text-decoration:none!important; font-size:15px!important; font-weight:600!important; -webkit-tap-highlight-color:transparent }',
+      '.efm-bar-back { flex:1; background:'+GREEN+'!important; color:#fff!important }',
+      '.efm-bar-back:active { background:#146c33!important }',
+      '.efm-bar-back svg { stroke:#fff }',
+      '.efm-bar-pdf { flex:0 0 100px; background:#ffebee!important; color:#d32f2f!important; border:1px solid #ffcdd2 }',
+      '.efm-bar-pdf:active { background:#ffcdd2!important }',
+      '.efm-bar-exit { flex:0 0 46px; background:#fdecea!important; color:#d32f2f!important; border:1px solid #f8cfcb }',
+      '.efm-bar-exit:active { background:#f8cfcb!important }',
 
       '@media (max-width:600px) {',
       '  td[width="50%"] { display:block!important; width:100%!important }',
