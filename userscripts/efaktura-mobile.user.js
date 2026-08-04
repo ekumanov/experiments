@@ -85,6 +85,45 @@
 
   function clean(s) { return (s || '').replace(/\s+/g, ' ').trim(); }
 
+  function ensureCSS(doc, css) {
+    if (doc.getElementById('efm-style')) return;
+    injectCSS(doc, css);
+  }
+
+  // Is there still work to do on this content document?
+  //
+  // The stylesheet is NOT a valid "done" marker: it is injected before the
+  // transform, so using it meant that a datagrid arriving late — or being
+  // swapped out by the site's own filter/sort AJAX, which replaces #mainDiv
+  // wholesale — left the raw desktop table on screen with nothing ever
+  // retrying. The grid element itself carries the marker, so a *replacement*
+  // grid is always treated as new work while the same grid is only ever
+  // attempted once.
+  function contentNeedsWork(doc, isDetail) {
+    if (!doc || !doc.body) return false;
+    if (!doc.getElementById('efm-style')) return true;
+    if (isDetail) return !doc.getElementById('efm-detail-styled');
+    var grid = doc.querySelector('table.dgMain');
+    return !!grid && !grid.hasAttribute('data-efm-tried') && !doc.getElementById('efm-cards');
+  }
+
+  // Re-run `cb` when the site rewrites the page under us. Debounced, and cb is
+  // expected to be self-guarding — our own card building trips the observer too.
+  function observeContent(doc, cb) {
+    try {
+      if (!doc.body || doc.documentElement.getAttribute('data-efm-observed')) return;
+      doc.documentElement.setAttribute('data-efm-observed', '1');
+      var win = doc.defaultView || window;
+      var MO = win.MutationObserver || win.WebKitMutationObserver;
+      if (!MO) return;
+      var timer = null;
+      new MO(function() {
+        if (timer) return;
+        timer = win.setTimeout(function() { timer = null; try { cb(); } catch(e) {} }, 60);
+      }).observe(doc.body, { childList: true, subtree: true });
+    } catch(e) {}
+  }
+
   // ===== sessionStorage helpers (used to auto-open an invoice once it's been
   // accepted and the page has reloaded). Stored on the frame's window so
   // it survives the form submit -> redirect cycle that happens inside the
@@ -240,12 +279,14 @@
           var oldLineItems = doc.querySelector('.efm-line-items'); if (oldLineItems) oldLineItems.remove();
           var oldBar = doc.getElementById('efm-actionbar'); if (oldBar) oldBar.remove();
 
+          observeContent(doc, onFrameLoad);
+
           if (isDetail) {
-            injectCSS(doc, getInvoiceDetailCSS());
+            ensureCSS(doc, getInvoiceDetailCSS());
             transformInvoiceDetail(doc);
             addDetailActionBar(doc);
           } else {
-            injectCSS(doc, getContentCSS());
+            ensureCSS(doc, getContentCSS());
             hideAdBanner(doc);
             // If we just accepted an invoice, jump straight to it now that
             // the list reloaded post-submit.
@@ -263,13 +304,16 @@
       cf.addEventListener('load', onFrameLoad);
       try { onFrameLoad(); } catch(e) {}
 
-      // Fallback: poll for frame navigations that might not trigger load event (iOS Safari)
+      // Fallback: poll for frame navigations that might not trigger load event
+      // (iOS Safari), and for content the site swaps in without navigating.
       setInterval(function() {
         try {
           var doc = cf.contentDocument || cf.contentWindow.document;
           if (!doc || !doc.body) return;
-          if (doc.getElementById('efm-style') || doc.getElementById('efm-cards') || doc.getElementById('efm-detail-styled')) return;
-          if (doc.body.innerHTML && doc.body.innerHTML.length > 50) onFrameLoad();
+          if (!doc.body.innerHTML || doc.body.innerHTML.length < 50) return;
+          var isDetail = false;
+          try { isDetail = cf.contentWindow.location.pathname.indexOf('/invoice/') === 0; } catch(e2) {}
+          if (contentNeedsWork(doc, isDetail)) onFrameLoad();
         } catch(e) {}
       }, 500);
 
@@ -309,21 +353,33 @@
   patchWindowOpen(window);
   if (path.indexOf('/invoice/') === 0) {
     addViewport(document);
-    injectCSS(document, getInvoiceDetailCSS());
+    ensureCSS(document, getInvoiceDetailCSS());
     transformInvoiceDetail(document);
     addDetailActionBar(document);
     return;
   }
   addViewport(document);
-  injectCSS(document, getContentCSS());
+  ensureCSS(document, getContentCSS());
   hideAdBanner(document);
   var pendingIdStandalone = consumePending(window);
   if (pendingIdStandalone) {
-    location.href = '/invoice/' + pendingIdStandalone + '/';
+    location.replace('/invoice/' + pendingIdStandalone + '/');
     return;
+  }
+
+  // Same story as inside the frameset: the grid can show up after document-end,
+  // or be replaced by the site's filter/sort AJAX, so keep watching.
+  function listPass() {
+    if (!contentNeedsWork(document, false)) return;
+    ensureCSS(document, getContentCSS());
+    hideAdBanner(document);
+    transformInvoiceList(document);
+    addExitButton(document);
   }
   transformInvoiceList(document);
   addExitButton(document);
+  observeContent(document, listPass);
+  setInterval(listPass, 500);
 
   // ===== WINDOW.OPEN =====
   // invoicePreview() pops a 700x700 desktop window; keep that navigation inline
@@ -468,6 +524,9 @@
 
     var outerTable = doc.querySelector('table.dgMain');
     if (!outerTable) return;
+    // Bound the retries to one attempt per grid element: a grid the site later
+    // replaces is a fresh element and gets its own attempt.
+    outerTable.setAttribute('data-efm-tried', '1');
     var table = outerTable.querySelector('table.dg') || outerTable;
 
     // Hide: "За да преглеждате..." text
