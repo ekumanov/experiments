@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         eFaktura.bg Mobile
 // @description  Makes efaktura.bg usable on mobile devices
-// @version      4.2
+// @version      4.3
 // @match        *://efaktura.bg/*
 // @match        *://www.efaktura.bg/*
 // @run-at       document-end
@@ -167,10 +167,16 @@
   }
 
   var isFrameset = !!document.querySelector('frameset');
-  // Require a real password field: a stray #loginform node on another page
-  // would otherwise be treated as the login screen and blank it out.
-  var isLogin = !!document.querySelector('input[type="password"]') &&
-                (!!document.querySelector('fieldset.loginForm') || !!document.getElementById('loginform'));
+
+  // fieldset.loginForm is the site's generic centred-card layout, not just the
+  // sign-in screen — the post-logout "Изход" notice uses it too. The site
+  // positions it with position:absolute plus negative margins, which our
+  // generic `fieldset { margin:10px 0 }` rule cancels out, dumping the card
+  // off the right edge. So any page carrying it gets the card treatment.
+  // The bare #loginform id is looser, so still require a password field there.
+  var loginBox = document.querySelector('fieldset.loginForm') ||
+                 (document.querySelector('input[type="password"]') ? document.getElementById('loginform') : null);
+  var isLogin = !!loginBox;
 
   // ===== LOGIN =====
   if (isLogin && !isFrameset) {
@@ -179,7 +185,6 @@
     // Mark the chain from the login box up to <body>, then hide only the page
     // furniture around it. Blanket-hiding every body child (as before) blanks
     // the whole screen whenever the form happens to sit inside a wrapper.
-    var loginBox = document.querySelector('fieldset.loginForm') || document.getElementById('loginform');
     if (loginBox && document.body) {
       loginBox.className = (loginBox.className ? loginBox.className + ' ' : '') + 'efm-login-box';
       var node = loginBox;
@@ -1043,6 +1048,10 @@
       '.FormDesc { font-size:13px!important; line-height:1.55!important; color:'+TEXT_SEC+'!important; word-wrap:break-word!important; overflow-wrap:break-word!important }',
 
       'fieldset { margin:10px 0!important; padding:14px!important; border:1px solid '+BORDER+'!important; border-radius:'+RADIUS+'!important; background:#fff!important; box-shadow:'+SHADOW+'!important }',
+      // The site centres this card with position:absolute and negative margins;
+      // the rule above cancels those, so pin it back into normal flow in case
+      // this card turns up inside the content frame (e.g. a session timeout).
+      'fieldset.loginForm { position:static!important; width:auto!important; max-width:340px!important; margin:16px auto!important }',
       'legend { font-size:13px!important; font-weight:600!important; color:'+GREEN+'!important; padding:0 8px!important }',
 
       // ===== CARD LAYOUT =====
