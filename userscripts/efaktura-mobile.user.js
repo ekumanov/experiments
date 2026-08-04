@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         eFaktura.bg Mobile
 // @description  Makes efaktura.bg usable on mobile devices
-// @version      4.3
+// @version      4.4
 // @match        *://efaktura.bg/*
 // @match        *://www.efaktura.bg/*
 // @run-at       document-end
@@ -44,6 +44,11 @@
   // these are only the fallback. Relying on them alone meant a single added or
   // removed column would drop every row and leave a blank page.
   var DEFAULT_COLS = { date: 3, issuer: 4, recipient: 5, number: 6, docDate: 7, due: 8, type: 9, amount: 10, status: 11 };
+
+  // Bounds for "show everything" — the invoice list's period filter is
+  // mandatory, so the widest sensible range stands in for clearing it.
+  var WIDE_FROM = '01/01/2000';
+  var WIDE_TO = '31/12/2099';
 
   // The site encodes each row's checkbox as  id§number§statusCode§docDate.
   // Only these status codes may be acknowledged (see ACCEPT_onClick on the page).
@@ -475,6 +480,61 @@
     win.setTimeout(function() { win.confirm = origConfirm; }, 3000);
   }
 
+  // ===== ACTIVE FILTER ESCAPE HATCH =====
+  // The site can come up with a period filter applied (it defaults to the last
+  // month), which silently hides older invoices. We hide the filter UI, so
+  // without this there is no way to undo that from a phone.
+  //
+  // The otd/dod inputs are pre-filled with those defaults even when nothing is
+  // being filtered, so they cannot be used to detect it — only the site's own
+  // "Филтър: …" summary line means a filter is actually in effect.
+  function buildFilterNotice(doc) {
+    var otd = doc.querySelector('input[name="otd"]');
+    var dod = doc.querySelector('input[name="dod"]');
+    var form = (otd || dod) ? (otd || dod).form : null;
+    if (!form) return null;
+
+    var summary = (doc.body.innerText || '').match(/Филтър\s*:[^\n]*/);
+    if (!summary) return null;
+    // The period is mandatory — the inputs are readonly and calendar-driven,
+    // and posting them empty just makes the server re-apply its default month.
+    // So "show everything" means widening the range, and a range already at our
+    // sentinel bounds means there is nothing left to widen.
+    var wideOpen = summary[0].indexOf(WIDE_FROM) > -1 && summary[0].indexOf(WIDE_TO) > -1;
+
+    // Drop the site's own summary line either way; it is noise on a phone.
+    // Leaf nodes only, so we can't take a whole section down with it.
+    var nodes = doc.querySelectorAll('#mainDiv *');
+    for (var i = 0; i < nodes.length; i++) {
+      if (!nodes[i].children.length && /^Филтър\s*:/.test(clean(nodes[i].textContent))) {
+        nodes[i].style.cssText += ';display:none!important';
+        break;
+      }
+    }
+    if (wideOpen) return null;
+
+    var box = doc.createElement('div');
+    box.className = 'efm-filter-notice';
+    var label = doc.createElement('span');
+    label.textContent = 'Показана е само част от фактурите (активен филтър).';
+    var btn = doc.createElement('a');
+    btn.href = '#';
+    btn.className = 'efm-filter-clear';
+    btn.textContent = 'Покажи всички';
+    btn.addEventListener('click', function(e) {
+      e.preventDefault();
+      if (otd) otd.value = WIDE_FROM;
+      if (dod) dod.value = WIDE_TO;
+      // The site's own submit button just calls this.form.submit().
+      var sbm = doc.getElementById('BTN_SBM');
+      if (sbm) { try { sbm.click(); return; } catch(err) {} }
+      try { form.submit(); } catch(err) {}
+    });
+    box.appendChild(label);
+    box.appendChild(btn);
+    return box;
+  }
+
   // ===== LOCATING THE DATAGRID =====
   // Anchor on the data rows and walk up, rather than looking for a wrapper by
   // class. table.dgMain is only the *paging* wrapper — its first row is the
@@ -790,6 +850,9 @@
       container.appendChild(pagingDiv2);
     }
 
+    var filterNotice = buildFilterNotice(doc);
+    if (filterNotice) container.insertBefore(filterNotice, container.firstChild);
+
     // Hide the whole datagrid (pager included) and insert cards directly into
     // mainDiv or body so they get full width
     outerTable.style.display = 'none';
@@ -1080,6 +1143,12 @@
       '.efm-action-accept:active { background:#bf360c!important }',
       '.efm-action-accept svg { stroke:#fff }',
       '.efm-action-btn svg { flex-shrink:0 }',
+
+      // ===== ACTIVE FILTER NOTICE =====
+      '.efm-filter-notice { display:flex; align-items:center; gap:10px; flex-wrap:wrap; background:'+ORANGE_BG+'; border:1px solid #ffe0b2; color:'+ORANGE+'; border-radius:'+RADIUS+'; padding:10px 12px; margin-bottom:10px; font-size:13px; line-height:1.4 }',
+      '.efm-filter-notice span { flex:1 1 140px; min-width:0 }',
+      '.efm-filter-clear { flex:0 0 auto; display:inline-flex!important; align-items:center; justify-content:center; min-height:38px; padding:9px 14px!important; border-radius:8px; background:'+ORANGE+'!important; color:#fff!important; text-decoration:none!important; font-size:13px!important; font-weight:600!important; -webkit-tap-highlight-color:transparent }',
+      '.efm-filter-clear:active { background:#bf360c!important }',
 
       // ===== PAGINATION =====
       '.efm-paging { display:flex; gap:6px; flex-wrap:wrap; align-items:center; justify-content:center; padding:12px 0 }',
